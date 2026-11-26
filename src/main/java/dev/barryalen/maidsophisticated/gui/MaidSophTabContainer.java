@@ -1,6 +1,7 @@
 package dev.barryalen.maidsophisticated.gui;
 
 import dev.barryalen.maidsophisticated.Events;
+import dev.barryalen.maidsophisticated.MaidBackpackAccess;
 import dev.barryalen.maidsophisticated.MaidBackpackData;
 import dev.barryalen.maidsophisticated.MaidSophisticated;
 import dev.barryalen.maidsophisticated.ModMenus;
@@ -696,12 +697,11 @@ public class MaidSophTabContainer extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        if (maid == null || !maid.isAlive()) {
-            return false;
-        }
-        // 女仆被传送去别的维度时，坐标可能还"很近"，必须比对维度，否则界面会一直开着
-        return Events.isMaidOwner(maid, player) && player.level() == maid.level()
-                && player.distanceToSqr(maid) < 64.0;
+        // 服务端走统一的访问校验（主人 / 同维度 / 访问距离 / 追踪名单，距离取服务端配置）；
+        // 客户端那份只是本地菜单的有效性兜底，按"女仆还活着"判即可（原版仍会在服务端判否后关窗）。
+        return player instanceof ServerPlayer serverPlayer
+                ? MaidBackpackAccess.check(serverPlayer, maid).allowed()
+                : maid != null && maid.isAlive();
     }
 
     /**

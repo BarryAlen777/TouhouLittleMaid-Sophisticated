@@ -4,6 +4,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandlerModifiable;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
@@ -11,6 +13,7 @@ import net.p3pp3rf1y.sophisticatedbackpacks.backpack.wrapper.BackpackWrapper;
 import net.p3pp3rf1y.sophisticatedbackpacks.backpack.wrapper.IBackpackWrapper;
 import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.BackpackContainer;
 import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.BackpackContext;
+import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.IContextAwareContainer;
 import net.p3pp3rf1y.sophisticatedbackpacks.util.PlayerInventoryProvider;
 import net.p3pp3rf1y.sophisticatedcore.init.ModCoreDataComponents;
 import net.p3pp3rf1y.sophisticatedcore.inventory.ITrackedContentsItemHandler;
@@ -163,27 +166,40 @@ public final class SbCompat {
         );
     }
 
-    private static ItemStack stackOfMaidSlot(net.minecraft.world.entity.player.Player viewer, String identifier, int slot) {
-        if (slot < 0 || slot >= MaidBackpackData.SLOTS) {
+    /** 槽位查询统一入口：服务端按 {@link MaidBackpackAccess} 的访问距离规则放行。 */
+    public static ItemStack stackOfMaidSlot(Player viewer, String identifier, int slot) {
+        if (slot < 0 || slot >= MaidBackpackData.SLOTS || identifier == null) {
             return ItemStack.EMPTY;
         }
+        LivingEntity maid;
         try {
-            UUID maidId = UUID.fromString(identifier);
-            LivingEntity maid = ClientMaidIndex.resolve(viewer.level(), maidId);
-            if (maid == null) {
-                return ItemStack.EMPTY;
-            }
-            // 服务端再兜一层：主人 / 同维度 / 8 格以内，别让走远或别人家的女仆背包还能被读
-            if (viewer instanceof ServerPlayer serverPlayer
-                    && (maid.level() != serverPlayer.level()
-                    || !Events.isMaidOwner(maid, serverPlayer)
-                    || maid.distanceToSqr(serverPlayer) > 64.0)) {
-                return ItemStack.EMPTY;
-            }
-            return MaidBackpackData.of(maid).map(data -> data.getStackInSlot(slot)).orElse(ItemStack.EMPTY);
+            maid = ClientMaidIndex.resolve(viewer.level(), UUID.fromString(identifier));
         } catch (IllegalArgumentException ex) {
             return ItemStack.EMPTY;
         }
+        if (maid == null || !Events.isMaid(maid) || (viewer instanceof ServerPlayer serverPlayer
+                && !MaidBackpackAccess.check(serverPlayer, maid).allowed())) {
+            return ItemStack.EMPTY;
+        }
+        return MaidBackpackData.of(maid).map(data -> data.getStackInSlot(slot)).orElse(ItemStack.EMPTY);
+    }
+
+    /** 原生背包和设置菜单都携带同一个女仆背包上下文。 */
+    public static boolean isInvalidMaidMenu(ServerPlayer player, AbstractContainerMenu menu) {
+        if (menu instanceof IContextAwareContainer container) {
+            BackpackContext context = container.getBackpackContext();
+            return MaidBackpackContext.isMaidContext(context) && !context.canInteractWith(player);
+        }
+        return false;
+    }
+
+    /** 原生自定义操作包不会自动走原版的 stillValid，收包时补一次校验并按需关窗。 */
+    public static boolean rejectInvalidMaidMenu(ServerPlayer player) {
+        if (player != null && isInvalidMaidMenu(player, player.containerMenu)) {
+            player.closeContainer();
+            return true;
+        }
+        return false;
     }
 
     /** 用精妙背包的原生界面打开女仆身上第 slot 格背包。 */
@@ -193,8 +209,9 @@ public final class SbCompat {
         }
         // 兜底再校验一次（调用方已经查过）：原生界面一旦打开就能直接改背包内容，
         // 权限/距离/维度任何一项不满足都不该走到这里。
-        if (maid.isRemoved() || maid.level() != player.level() || !Events.isMaidOwner(maid, player)
-                || maid.distanceToSqr(player) > 64.0) {
+        MaidBackpackAccess.Result access = MaidBackpackAccess.check(player, maid);
+        if (!access.allowed()) {
+            access.notifyPlayer(player);
             return;
         }
         ItemStack stack = MaidBackpackData.of(maid)
@@ -206,9 +223,8 @@ public final class SbCompat {
         // 它每 tick 自查"存储物品是否被动过"的方式是拿 上下文.getBackpackWrapper() 和建窗时那份
         // 比对象引用；不预填的话建窗时精妙现场又新建一个，跟我们这边自动路径用的就是两套内部
         // 物品栏，同写一份背包存档。"联动存储"背包例外：那种包装必须由精妙的解析器创建，不预填。
-        IBackpackWrapper shared = isLinkedStorage(stack) ? null : wrapperOf(stack);
         MaidBackpackContext context = new MaidBackpackContext(
-                maid.getUUID().toString(), slot, maid.getUUID(), shared);
+                maid.getUUID().toString(), slot, stack, sharedWrapperFor(stack));
         // 写入必须走 context.toBuffer(buffer, player)，和精妙背包自己的 BackpackItem#use 完全同款：
         // 它在最前面写 2 字节的 ContextType、最后写联动存储快照的标记位，客户端
         // BackpackContext#fromBuffer 严格按这个格式读。之前只写 addToBuffer 的裸三个字段，
@@ -338,6 +354,16 @@ public final class SbCompat {
         } catch (Exception | LinkageError t) {
             return true;
         }
+    }
+
+    /**
+     * 给 {@link MaidBackpackContext} 预填用的共享背包包装：联动存储背包返回 null
+     * （那种包装必须由精妙的解析器创建），其余走 {@link #WRAPPERS} 缓存，
+     * 保证自动路径和原生界面用的是同一套内部物品栏。
+     */
+    @javax.annotation.Nullable
+    public static IBackpackWrapper sharedWrapperFor(ItemStack stack) {
+        return isLinkedStorage(stack) ? null : wrapperOf(stack);
     }
 
     /**
@@ -628,35 +654,5 @@ public final class SbCompat {
         return inventoryHandler(backpackStack)
                 .map(handler -> insertIntoAnySlot(handler, stack, true).getCount() < stack.getCount())
                 .orElse(false);
-    }
-
-    /**
-     * 精妙背包"槽位里的背包"上下文 + 两件事：
-     * <ol>
-     *   <li>构造时把我们的共享包装预填进父类的 {@code backpackWrapper} 缓存字段。
-     *       父类 {@code getBackpackWrapper} 的复用条件是"缓存非空 且 缓存持有的堆对象
-     *       与当前槽里的同一个 且 不是联动存储包装"——预填后这三条都成立，
-     *       精妙的菜单每 tick 的自查拿到的就是我们那份包装，对象引用恒等，不会踢窗；
-     *       自动拾取和界面读写的是同一套内部物品栏，也不会互相踩存档。</li>
-     *   <li>带上女仆 UUID / 槽位号，开窗登记 {@link #NATIVE_OPEN} 时直接用（不用再去拆 identifier 字符串）。</li>
-     * </ol>
-     *
-     * <p>序列化 {@code toBuffer/addToBuffer} 原样继承父类：读端按 ContextType.ITEM 建的是
-     * 普通 {@code BackpackContext.Item}，客户端没有我们的预填包装（也不需要——客户端那份
-     * 菜单不跑 hasSomethingMessedWithStorage 自查，它有 {@code isClientSide} 短路）。</p>
-     */
-    private static final class MaidBackpackContext extends BackpackContext.Item {
-        private final UUID maidId;
-        private final int maidSlot;
-
-        MaidBackpackContext(String identifier, int slot, UUID maidId,
-                            @javax.annotation.Nullable IBackpackWrapper sharedWrapper) {
-            super(HANDLER_NAME, identifier, slot, false);
-            this.maidId = maidId;
-            this.maidSlot = slot;
-            if (sharedWrapper != null) {
-                this.backpackWrapper = sharedWrapper;
-            }
-        }
     }
 }

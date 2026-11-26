@@ -146,7 +146,25 @@ public final class Events {
             return;
         }
         if (event.getTarget() instanceof LivingEntity maid && isMaid(maid)) {
+            MaidBackpackAccess.startTracking(player, maid);
             MaidBackpackData.of(maid).ifPresent(data -> ModNetwork.syncMaidBackpackTo(player, maid, data));
+        }
+    }
+
+    /** 追踪解除（走远出视野 / 女仆下线）：把她从这名玩家的"可访问"名单里摘掉。 */
+    @SubscribeEvent
+    public static void onStopTracking(PlayerEvent.StopTracking event) {
+        if (event.getEntity() instanceof ServerPlayer player && event.getTarget() instanceof LivingEntity maid
+                && isMaid(maid)) {
+            MaidBackpackAccess.stopTracking(player, maid);
+        }
+    }
+
+    /** 玩家退出：这份按玩家实例存的名单整条删掉（弱引用表要等 GC 才清，不如显式删干净）。 */
+    @SubscribeEvent
+    public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            MaidBackpackAccess.clearTracking(player);
         }
     }
 
@@ -428,17 +446,12 @@ public final class Events {
                 return;
             }
             if (player instanceof ServerPlayer serverPlayer) {
-                if (openMaidPanel(serverPlayer, maid)) {
-                    event.setCanceled(true);
-                    event.setCancellationResult(InteractionResult.SUCCESS);
-                } else {
-                    // 打不开面板（没装精妙背包等）也必须取消：不能让交互落到车万女仆的换包逻辑，
-                    // 那条路会真把她原有的背包挤下来换成占位档，还把 1 个背包扣吃掉
-                    serverPlayer.displayClientMessage(
-                            Component.translatable("gui." + MaidSophisticated.MOD_ID + ".need_sb"), true);
-                    event.setCanceled(true);
-                    event.setCancellationResult(InteractionResult.SUCCESS);
-                }
+                openMaidPanel(serverPlayer, maid);
+                // 打不开面板（没装精妙背包、太远、不是主人……）也必须取消：不能让交互落到车万女仆的换包逻辑，
+                // 那条路会真把她原有的背包挤下来换成占位档，还把 1 个背包扣吃掉；
+                // 打不开的原因由 openMaidPanel 在热栏里说明。
+                event.setCanceled(true);
+                event.setCancellationResult(InteractionResult.SUCCESS);
             }
             return;
         }
@@ -497,11 +510,19 @@ public final class Events {
     /**
      * 打开女仆 GUI 的"精妙背包"标签页（顶部第四个标签 / 背包扣右键都走这里）。
      *
-     * @return 真的打开了才返回 true；缺依赖或不是服务端时返回 false，调用方别吞掉原版交互。
+     * <p>统一走 {@link MaidBackpackAccess}：主人、同维度、访问距离（服务端配置，默认 8 格，
+     * 可在"服务端设置"界面里改）、追踪名单四项一起查；任何一项不满足都在热栏说明原因。</p>
+     *
+     * @return 真的打开了才返回 true；缺依赖或访问校验不过时返回 false 并给出提示。
      */
-    public static boolean openMaidPanel(ServerPlayer player, LivingEntity maid) {
-        if (!(maid.level() instanceof ServerLevel) || !MaidSophisticated.touhouLittleMaidLoaded()
-                || !MaidSophisticated.sophisticatedBackpacksLoaded()) {
+    public static boolean openMaidPanel(ServerPlayer player, @Nullable LivingEntity maid) {
+        if (!MaidSophisticated.touhouLittleMaidLoaded() || !MaidSophisticated.sophisticatedBackpacksLoaded()) {
+            player.displayClientMessage(Component.translatable("gui." + MaidSophisticated.MOD_ID + ".need_sb"), true);
+            return false;
+        }
+        MaidBackpackAccess.Result access = MaidBackpackAccess.check(player, maid);
+        if (!access.allowed()) {
+            access.notifyPlayer(player);
             return false;
         }
         return TlmCompat.openTab(player, maid);

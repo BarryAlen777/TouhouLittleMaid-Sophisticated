@@ -27,11 +27,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class ModNetwork {
     /**
-     * 线上协议版本。6：背包同步包里的 ItemStack 改用 OPTIONAL_STREAM_CODEC
-     * （1.21.1 的严格 STREAM_CODEC 拒绝空堆，空槽会在 Netty 编码阶段把玩家踢下线）。
+     * 线上协议版本。7：加了访问距离配置界面的读写两个包（DistanceConfigRequest/Reply）。
      * 格式变了，新旧客户端混连必须由 NeoForge 在握手阶段拒绝，不能按旧格式解析。
+     * （6：背包同步包里的 ItemStack 改用 OPTIONAL_STREAM_CODEC，
+     * 1.21.1 的严格 STREAM_CODEC 拒绝空堆，空槽会在 Netty 编码阶段把玩家踢下线。）
      */
-    private static final String PROTOCOL = "6";
+    private static final String PROTOCOL = "7";
     /** 女仆身上的精妙背包槽数量上限（和 MaidBackpackData.SLOTS 保持一致）。 */
     private static final int MAX_MAID_BACKPACKS = MaidBackpackData.SLOTS;
     /** 标签页一屏最多同步多少格；正常是 8×5=40，这里留些余量。 */
@@ -69,6 +70,10 @@ public final class ModNetwork {
                 (msg, ctx) -> ctx.enqueueWork(() -> msg.handle(ctx)));
         registrar.playToServer(RequestMaidState.TYPE, RequestMaidState.CODEC,
                 (msg, ctx) -> ctx.enqueueWork(() -> msg.handle(ctx)));
+        registrar.playToServer(DistanceConfigRequest.TYPE, DistanceConfigRequest.CODEC,
+                (msg, ctx) -> ctx.enqueueWork(() -> msg.handle(ctx)));
+        registrar.playToClient(DistanceConfigReply.TYPE, DistanceConfigReply.CODEC,
+                ModNetwork::handleDistanceConfigReply);
     }
 
     /**
@@ -87,6 +92,11 @@ public final class ModNetwork {
     private static void handleSyncBackpackContent(SyncBackpackContent msg, IPayloadContext ctx) {
         ctx.enqueueWork(() -> dev.barryalen.maidsophisticated.client.MaidSyncHandler
                 .handleBackpackContent(msg.windowId(), msg.selected(), msg.scroll(), msg.stacks(), msg.total()));
+    }
+
+    /** 访问距离配置的回复包：只有开着设置界面的客户端会用到，纯客户端类，同样延迟到方法体里引用。 */
+    private static void handleDistanceConfigReply(DistanceConfigReply msg, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> dev.barryalen.maidsophisticated.client.MaidServerConfigScreen.receive(msg));
     }
 
     private static ResourceLocation id(String path) {
@@ -136,6 +146,11 @@ public final class ModNetwork {
      */
     public static void sendRequestMaidState(int maidEntityId) {
         PacketDistributor.sendToServer(new RequestMaidState(maidEntityId));
+    }
+
+    /** 设置界面向服务端请求/保存访问距离；distance 传 0 表示只读当前值。 */
+    public static void requestDistanceConfig(int requestId, int distance) {
+        PacketDistributor.sendToServer(new DistanceConfigRequest(requestId, distance));
     }
 
     /**
@@ -309,13 +324,10 @@ public final class ModNetwork {
             if (!(ctx.player() instanceof ServerPlayer player) || !MaidSophisticated.sophisticatedBackpacksLoaded()) {
                 return;
             }
-            if (!(player.level().getEntity(maidEntityId) instanceof LivingEntity maid) || !Events.isMaid(maid)) {
-                return;
-            }
-            // 和容器 stillValid 用同一个距离（8 格），太远就别给开界面的机会
-            if (!maid.isRemoved() && Events.isMaidOwner(maid, player) && maid.distanceToSqr(player) < 64.0) {
-                Events.openMaidPanel(player, maid);
-            }
+            LivingEntity maid = player.level().getEntity(maidEntityId) instanceof LivingEntity living ? living : null;
+            // 主人 / 维度 / 访问距离 / 是否在追踪名单里，统一由 Events.openMaidPanel 里的
+            // MaidBackpackAccess 判定；被拒时它负责在热栏给出原因（太远 / 不是主人 ……）。
+            Events.openMaidPanel(player, maid);
         }
     }
 
@@ -457,6 +469,73 @@ public final class ModNetwork {
                 return;
             }
             MaidBackpackData.of(maid).ifPresent(data -> syncMaidBackpackTo(player, maid, data));
+        }
+    }
+
+    // ---------- 访问距离配置（服务端设置界面） ----------
+
+    public enum DistanceConfigStatus {
+        READY, READ_ONLY, SAVED, INVALID, SAVE_FAILED, UNAVAILABLE
+    }
+
+    /** 设置界面 ↔ 服务端：requestId 用来把回包对上号；distance 为 0 时只读取，其他数值一律由服务端校验。 */
+    public record DistanceConfigRequest(int requestId, int distance) implements CustomPacketPayload {
+        public static final Type<DistanceConfigRequest> TYPE = new Type<>(id("distance_config_request"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, DistanceConfigRequest> CODEC =
+                StreamCodec.of((buf, msg) -> {
+                    buf.writeVarInt(msg.requestId);
+                    buf.writeVarInt(msg.distance);
+                }, buf -> new DistanceConfigRequest(buf.readVarInt(), buf.readVarInt()));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        void handle(IPayloadContext ctx) {
+            if (!(ctx.player() instanceof ServerPlayer player) || player.getServer() == null) {
+                return;
+            }
+            DistanceConfigStatus status;
+            int currentDistance = 0;
+            if (!MaidServerConfig.SPEC.isLoaded()) {
+                // 服务端配置要进世界后才加载；没就绪就如实回 UNAVAILABLE，界面上写"尚未就绪"。
+                status = DistanceConfigStatus.UNAVAILABLE;
+            } else {
+                boolean canEdit = player.hasPermissions(2)
+                        || player.getServer().isSingleplayerOwner(player.getGameProfile());
+                if (!canEdit) {
+                    status = DistanceConfigStatus.READ_ONLY;
+                } else if (distance == 0) {
+                    status = DistanceConfigStatus.READY;
+                } else if (!MaidServerConfig.isValidDistance(distance)) {
+                    status = DistanceConfigStatus.INVALID;
+                } else {
+                    status = MaidServerConfig.saveBackpackAccessDistance(distance)
+                            ? DistanceConfigStatus.SAVED : DistanceConfigStatus.SAVE_FAILED;
+                }
+                currentDistance = MaidServerConfig.backpackAccessDistance();
+            }
+            PacketDistributor.sendToPlayer(player,
+                    new DistanceConfigReply(requestId, currentDistance, status));
+        }
+    }
+
+    /** 回包：原样带回 requestId；status 决定界面显示哪句提示、能不能编辑。 */
+    public record DistanceConfigReply(int requestId, int distance, DistanceConfigStatus status)
+            implements CustomPacketPayload {
+        public static final Type<DistanceConfigReply> TYPE = new Type<>(id("distance_config_reply"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, DistanceConfigReply> CODEC =
+                StreamCodec.of((buf, msg) -> {
+                    buf.writeVarInt(msg.requestId);
+                    buf.writeVarInt(msg.distance);
+                    buf.writeEnum(msg.status);
+                }, buf -> new DistanceConfigReply(buf.readVarInt(), buf.readVarInt(),
+                        buf.readEnum(DistanceConfigStatus.class)));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
         }
     }
 }

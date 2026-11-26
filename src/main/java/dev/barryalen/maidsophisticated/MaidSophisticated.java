@@ -38,6 +38,10 @@ public final class MaidSophisticated {
             DeferredRegister.create(Registries.TRIGGER_TYPE, MOD_ID);
 
     public MaidSophisticated(IEventBus bus) {
+        // 服务端配置（女仆精妙背包访问距离）：每个存档一份，进世界时加载，可从游戏内设置界面修改
+        net.neoforged.fml.ModLoadingContext.get().getActiveContainer()
+                .registerConfig(net.neoforged.fml.config.ModConfig.Type.SERVER, MaidServerConfig.SPEC);
+
         // 触发各注册器类的静态初始化，把它们往 DeferredRegister 里塞的注册都建好
         ModItems.init();
         ModMenus.init();

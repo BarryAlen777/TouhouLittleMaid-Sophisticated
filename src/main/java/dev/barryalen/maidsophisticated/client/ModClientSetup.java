@@ -33,6 +33,11 @@ public final class ModClientSetup {
 
     @SubscribeEvent
     public static void onClientSetup(FMLClientSetupEvent event) {
+        // 模组列表里本模组的「配置」按钮 → 服务端设置界面（访问距离）。
+        // 界面自己不读配置文件：数值走 ModNetwork 向服务端要，只有房主/OP 能改。
+        net.neoforged.fml.ModLoadingContext.get().registerExtensionPoint(
+                net.neoforged.neoforge.client.gui.IConfigScreenFactory.class,
+                () -> (modContainer, parent) -> new MaidServerConfigScreen(parent));
         event.enqueueWork(() -> {
             if (MaidSophisticated.touhouLittleMaidLoaded()) {
                 TlmClient.init();

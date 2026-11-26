@@ -5,7 +5,12 @@
   "compatibilityLevel": "JAVA_21",
   "plugin": "dev.barryalen.maidsophisticated.mixin.MaidMixinPlugin",
   "mixins": [
-    "EntityMaidInventoryMixin"
+    "EntityMaidInventoryMixin",
+    "BackpackOpenPayloadMixin",
+    "BackpackSettingsMenuMixin",
+    "StorageSettingsValidityMixin",
+    "StorageMenuSyncMixin",
+    "StorageMenuPayloadMixin"
   ],
   "injectors": {
     "defaultRequire": 0

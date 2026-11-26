@@ -268,8 +268,8 @@ public final class TlmCompat {
     }
 
     public static void handleOpenNative(ServerPlayer player) {
-        MaidSophTabContainer container = validTab(player);
-        if (container != null && container.getMaid() != null && !container.getMaid().isRemoved()) {
+        // openBackpackGui 里会按服务端配置做统一的访问校验（太远/换堆/不再被追踪都会拒开并提示）。
+        if (player.containerMenu instanceof MaidSophTabContainer container) {
             SbCompat.openBackpackGui(player, container.getMaid(), container.selectedSlot());
         }
     }
