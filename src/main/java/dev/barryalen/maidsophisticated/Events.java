@@ -124,8 +124,8 @@ public final class Events {
         if (!isMaid(event.getEntity())) {
             return;
         }
-        ClientMaidIndex.track(event.getEntity());
-        if (!(event.getLevel() instanceof ServerLevel serverLevel)) {
+        if (event.getLevel().isClientSide()) {
+            ClientMaidIndex.track(event.getEntity());
             return;
         }
         // 有女仆了才谈得上检查补丁有没有生效：给看门狗排个班（只排一次）
@@ -151,7 +151,23 @@ public final class Events {
             return;
         }
         if (event.getTarget() instanceof LivingEntity maid && isMaid(maid)) {
+            MaidBackpackAccess.startTracking(player, maid);
             MaidBackpackData.of(maid).ifPresent(data -> ModNetwork.syncMaidBackpackTo(player, maid, data));
+        }
+    }
+
+    @SubscribeEvent
+    public static void onStopTracking(net.minecraftforge.event.entity.player.PlayerEvent.StopTracking event) {
+        if (event.getEntity() instanceof ServerPlayer player && event.getTarget() instanceof LivingEntity maid
+                && isMaid(maid)) {
+            MaidBackpackAccess.stopTracking(player, maid);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onPlayerLoggedOut(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            MaidBackpackAccess.clearTracking(player);
         }
     }
 
@@ -195,8 +211,10 @@ public final class Events {
             });
         }
         TRACKED_MAIDS.remove(event.getEntity());
-        ClientMaidIndex.untrack(event.getEntity());
-        MaidBackpackView.clear(event.getEntity().getId());
+        if (event.getLevel().isClientSide()) {
+            ClientMaidIndex.untrack(event.getEntity());
+            MaidBackpackView.clear(event.getEntity().getId());
+        }
     }
 
     /** 退出世界 / 切维度：清掉客户端按实体 id 缓存的背包外观，免得新世界的女仆串用旧数据。 */
@@ -407,17 +425,10 @@ public final class Events {
                 return;
             }
             if (player instanceof ServerPlayer serverPlayer) {
-                if (openMaidPanel(serverPlayer, maid)) {
-                    event.setCanceled(true);
-                    event.setCancellationResult(InteractionResult.SUCCESS);
-                } else {
-                    // 打不开面板（没装精妙背包等）也必须取消：不能让交互落到车万女仆的换包逻辑，
-                    // 那条路会真把她原有的背包挤下来换成占位档，还把 1 个背包扣吃掉
-                    serverPlayer.displayClientMessage(
-                            Component.translatable("gui." + MaidSophisticated.MOD_ID + ".need_sb"), true);
-                    event.setCanceled(true);
-                    event.setCancellationResult(InteractionResult.SUCCESS);
-                }
+                openMaidPanel(serverPlayer, maid);
+                // 打不开也不落到车万女仆的换包逻辑，避免占位背包挤掉原有背包。
+                event.setCanceled(true);
+                event.setCancellationResult(InteractionResult.SUCCESS);
             }
             return;
         }
@@ -475,15 +486,19 @@ public final class Events {
 
     /**
      * 打开女仆 GUI 的"精妙背包"标签页（顶部第四个标签 / 背包扣右键都走这里）。
-     *
-     * @return 真的打开了才返回 true；缺依赖或不是服务端时返回 false，调用方别吞掉原版交互。
      */
-    public static boolean openMaidPanel(ServerPlayer player, LivingEntity maid) {
-        if (!(maid.level() instanceof ServerLevel) || !MaidSophisticated.touhouLittleMaidLoaded()
-                || !MaidSophisticated.sophisticatedBackpacksLoaded()) {
+    public static boolean openMaidPanel(ServerPlayer player, @Nullable LivingEntity maid) {
+        if (!MaidSophisticated.touhouLittleMaidLoaded() || !MaidSophisticated.sophisticatedBackpacksLoaded()) {
+            player.displayClientMessage(Component.translatable("gui." + MaidSophisticated.MOD_ID + ".need_sb"), true);
             return false;
         }
-        return TlmCompat.openTab(player, maid);
+        MaidBackpackAccess.Result access = MaidBackpackAccess.check(player, maid);
+        if (!access.allowed()) {
+            access.notifyPlayer(player);
+            return false;
+        }
+        TlmCompat.openTab(player, maid);
+        return true;
     }
 
     // ---------- 智能存取 ----------

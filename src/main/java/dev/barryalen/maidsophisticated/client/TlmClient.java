@@ -7,7 +7,9 @@ import dev.barryalen.maidsophisticated.ModMenus;
 import dev.barryalen.maidsophisticated.ModNetwork;
 import dev.barryalen.maidsophisticated.gui.MaidSophTabContainer;
 import dev.barryalen.maidsophisticated.gui.MaidSophTabScreen;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.MenuScreens;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -42,9 +44,15 @@ public final class TlmClient {
         if (maid == null) {
             return;
         }
-        int maidId = maid.getId();
         event.addButton("maid_sophisticated_tab",
-                new MaidSophTabButton(event.getLeftPos() + 169, event.getTopPos() + 5, false,
-                        b -> ModNetwork.sendOpenTab(maidId)));
+                new MaidSophTabButton(event.getLeftPos() + 169, event.getTopPos() + 5, false, b -> {
+                    var client = Minecraft.getInstance();
+                    if (client.level != null && client.level.getEntity(maid.getId()) == maid && maid.isAlive()) {
+                        ModNetwork.sendOpenTab(maid.getId());
+                    } else if (client.player != null) {
+                        client.player.displayClientMessage(
+                                Component.translatable("gui.maid_sophisticated.maid_unavailable"), true);
+                    }
+                }));
     }
 }

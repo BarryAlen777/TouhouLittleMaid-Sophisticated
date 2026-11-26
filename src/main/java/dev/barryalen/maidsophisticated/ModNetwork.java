@@ -6,6 +6,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
@@ -13,6 +14,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -21,7 +23,7 @@ import java.util.function.Supplier;
  * - C2S：打开标签页、切换展示背包、滚动内容窗口、从标签页跳原生界面。
  */
 public final class ModNetwork {
-    private static final String PROTOCOL = "5";
+    private static final String PROTOCOL = "6";
     /** 女仆身上的精妙背包槽数量上限（和 MaidBackpackData.SLOTS 保持一致）。 */
     private static final int MAX_MAID_BACKPACKS = MaidBackpackData.SLOTS;
     /** 标签页一屏最多同步多少格；正常是 8×5=40，这里留些余量。 */
@@ -59,6 +61,13 @@ public final class ModNetwork {
                 SophSort::decode, (msg, ctx) -> handleServerBound(ctx, () -> msg.handle(ctx)));
         CHANNEL.registerMessage(9, RequestMaidState.class, RequestMaidState::encode,
                 RequestMaidState::decode, (msg, ctx) -> handleServerBound(ctx, () -> msg.handle(ctx)));
+        CHANNEL.registerMessage(10, DistanceConfigRequest.class, DistanceConfigRequest::encode,
+                DistanceConfigRequest::decode, (msg, ctx) -> handleServerBound(ctx, () -> msg.handle(ctx)),
+                Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(11, DistanceConfigReply.class, DistanceConfigReply::encode,
+                DistanceConfigReply::decode, (msg, ctx) -> handleClientBound(ctx,
+                        () -> dev.barryalen.maidsophisticated.client.MaidServerConfigScreen.receive(msg)),
+                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     /**
@@ -161,6 +170,67 @@ public final class ModNetwork {
                                            List<ItemStack> stacks, int total) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
                 new SyncBackpackContent(windowId, selected, scroll, stacks, total));
+    }
+
+    public static void requestDistanceConfig(int requestId, int distance) {
+        CHANNEL.sendToServer(new DistanceConfigRequest(requestId, distance));
+    }
+
+    /** distance 为 0 时只读取，其他数值一律由服务端校验。 */
+    private record DistanceConfigRequest(int requestId, int distance) {
+        static void encode(DistanceConfigRequest msg, FriendlyByteBuf buf) {
+            buf.writeVarInt(msg.requestId);
+            buf.writeVarInt(msg.distance);
+        }
+
+        static DistanceConfigRequest decode(FriendlyByteBuf buf) {
+            return new DistanceConfigRequest(buf.readVarInt(), buf.readVarInt());
+        }
+
+        void handle(Supplier<NetworkEvent.Context> ctx) {
+            ServerPlayer player = ctx.get().getSender();
+            if (player == null || player.getServer() == null) {
+                return;
+            }
+            DistanceConfigStatus status;
+            int currentDistance = 0;
+            if (!MaidServerConfig.SPEC.isLoaded()) {
+                status = DistanceConfigStatus.UNAVAILABLE;
+            } else {
+                boolean canEdit = player.hasPermissions(2)
+                        || player.getServer().isSingleplayerOwner(player.getGameProfile());
+                if (!canEdit) {
+                    status = DistanceConfigStatus.READ_ONLY;
+                } else if (distance == 0) {
+                    status = DistanceConfigStatus.READY;
+                } else if (!MaidServerConfig.isValidDistance(distance)) {
+                    status = DistanceConfigStatus.INVALID;
+                } else {
+                    status = MaidServerConfig.saveBackpackAccessDistance(distance)
+                            ? DistanceConfigStatus.SAVED : DistanceConfigStatus.SAVE_FAILED;
+                }
+                currentDistance = MaidServerConfig.backpackAccessDistance();
+            }
+            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                    new DistanceConfigReply(requestId, currentDistance, status));
+        }
+    }
+
+    public enum DistanceConfigStatus {
+        READY, READ_ONLY, SAVED, INVALID, SAVE_FAILED, UNAVAILABLE
+    }
+
+    public record DistanceConfigReply(int requestId, int distance, DistanceConfigStatus status) {
+        static void encode(DistanceConfigReply msg, FriendlyByteBuf buf) {
+            buf.writeVarInt(msg.requestId);
+            buf.writeVarInt(msg.distance);
+            buf.writeEnum(msg.status);
+        }
+
+        static DistanceConfigReply decode(FriendlyByteBuf buf) {
+            return new DistanceConfigReply(buf.readVarInt(), buf.readVarInt(),
+                    buf.readEnum(DistanceConfigStatus.class));
+        }
     }
 
     // ---------- S2C ----------
@@ -283,13 +353,8 @@ public final class ModNetwork {
             if (player == null || !MaidSophisticated.sophisticatedBackpacksLoaded()) {
                 return;
             }
-            if (!(player.level().getEntity(maidEntityId) instanceof LivingEntity maid) || !Events.isMaid(maid)) {
-                return;
-            }
-            // 和容器 stillValid 用同一个距离（8 格），太远就别给开界面的机会
-            if (!maid.isRemoved() && Events.isMaidOwner(maid, player) && maid.distanceToSqr(player) < 64.0) {
-                Events.openMaidPanel(player, maid);
-            }
+            LivingEntity maid = player.level().getEntity(maidEntityId) instanceof LivingEntity living ? living : null;
+            Events.openMaidPanel(player, maid);
         }
     }
 

@@ -3,6 +3,8 @@ package dev.barryalen.maidsophisticated;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.items.IItemHandlerModifiable;
@@ -10,6 +12,7 @@ import net.minecraftforge.network.NetworkHooks;
 import net.p3pp3rf1y.sophisticatedbackpacks.backpack.wrapper.IBackpackWrapper;
 import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.BackpackContainer;
 import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.BackpackContext;
+import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.IContextAwareContainer;
 import net.p3pp3rf1y.sophisticatedbackpacks.util.PlayerInventoryProvider;
 import net.p3pp3rf1y.sophisticatedcore.inventory.ITrackedContentsItemHandler;
 import net.p3pp3rf1y.sophisticatedcore.inventory.InventoryHandler;
@@ -130,27 +133,39 @@ public final class SbCompat {
         );
     }
 
-    private static ItemStack stackOfMaidSlot(net.minecraft.world.entity.player.Player viewer, String identifier, int slot) {
-        if (slot < 0 || slot >= MaidBackpackData.SLOTS) {
+    public static ItemStack stackOfMaidSlot(Player viewer, String identifier, int slot) {
+        if (slot < 0 || slot >= MaidBackpackData.SLOTS || identifier == null) {
             return ItemStack.EMPTY;
         }
+        LivingEntity maid;
         try {
-            UUID maidId = UUID.fromString(identifier);
-            LivingEntity maid = ClientMaidIndex.resolve(viewer.level(), maidId);
-            if (maid == null) {
-                return ItemStack.EMPTY;
-            }
-            // 服务端再兜一层：主人 / 同维度 / 8 格以内，别让走远或别人家的女仆背包还能被读
-            if (viewer instanceof ServerPlayer serverPlayer
-                    && (maid.level() != serverPlayer.level()
-                    || !Events.isMaidOwner(maid, serverPlayer)
-                    || maid.distanceToSqr(serverPlayer) > 64.0)) {
-                return ItemStack.EMPTY;
-            }
-            return MaidBackpackData.of(maid).map(data -> data.getStackInSlot(slot)).orElse(ItemStack.EMPTY);
+            maid = ClientMaidIndex.resolve(viewer.level(), UUID.fromString(identifier));
         } catch (IllegalArgumentException ex) {
             return ItemStack.EMPTY;
         }
+        if (maid == null || !Events.isMaid(maid) || (viewer instanceof ServerPlayer serverPlayer
+                && !MaidBackpackAccess.check(serverPlayer, maid).allowed())) {
+            return ItemStack.EMPTY;
+        }
+        return MaidBackpackData.of(maid).map(data -> data.getStackInSlot(slot)).orElse(ItemStack.EMPTY);
+    }
+
+    /** 原生背包和设置菜单都携带同一个女仆背包上下文。 */
+    public static boolean isInvalidMaidMenu(ServerPlayer player, AbstractContainerMenu menu) {
+        if (menu instanceof IContextAwareContainer container) {
+            BackpackContext context = container.getBackpackContext();
+            return MaidBackpackContext.isMaidContext(context) && !context.canInteractWith(player);
+        }
+        return false;
+    }
+
+    /** 原生自定义操作包不会自动走原版的 stillValid。 */
+    public static boolean rejectInvalidMaidMenu(ServerPlayer player) {
+        if (player != null && isInvalidMaidMenu(player, player.containerMenu)) {
+            player.closeContainer();
+            return true;
+        }
+        return false;
     }
 
     /** 用精妙背包的原生界面打开女仆身上第 slot 格背包。 */
@@ -158,18 +173,17 @@ public final class SbCompat {
         if (slot < 0 || slot >= MaidBackpackData.SLOTS) {
             return;
         }
-        // 兜底再校验一次（调用方已经查过）：原生界面一旦打开就能直接改背包内容，
-        // 权限/距离/维度任何一项不满足都不该走到这里。
-        if (maid.isRemoved() || maid.level() != player.level() || !Events.isMaidOwner(maid, player)
-                || maid.distanceToSqr(player) > 64.0) {
+        MaidBackpackAccess.Result access = MaidBackpackAccess.check(player, maid);
+        if (!access.allowed()) {
+            access.notifyPlayer(player);
             return;
         }
         ItemStack stack = MaidBackpackData.of(maid)
                 .map(data -> data.getStackInSlot(slot)).orElse(ItemStack.EMPTY);
-        if (stack.isEmpty()) {
+        if (wrapperOf(stack) == null) {
             return;
         }
-        BackpackContext.Item context = new BackpackContext.Item(HANDLER_NAME, maid.getUUID().toString(), slot, false);
+        BackpackContext.Item context = new MaidBackpackContext(maid.getUUID().toString(), slot, stack);
         NetworkHooks.openScreen(player,
                 new SimpleMenuProvider((windowId, playerInventory, menuPlayer) ->
                         new BackpackContainer(windowId, menuPlayer, context), context.getDisplayName(player)),

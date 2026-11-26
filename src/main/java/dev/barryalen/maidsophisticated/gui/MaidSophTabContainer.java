@@ -1,6 +1,7 @@
 package dev.barryalen.maidsophisticated.gui;
 
 import dev.barryalen.maidsophisticated.Events;
+import dev.barryalen.maidsophisticated.MaidBackpackAccess;
 import dev.barryalen.maidsophisticated.MaidBackpackData;
 import dev.barryalen.maidsophisticated.MaidSophisticated;
 import dev.barryalen.maidsophisticated.ModMenus;
@@ -606,7 +607,11 @@ public class MaidSophTabContainer extends AbstractContainerMenu {
 
     @Override
     public void broadcastChanges() {
-        if (maid != null && data != null && !maid.level().isClientSide) {
+        if (viewerInventory.player instanceof ServerPlayer serverPlayer) {
+            // 原版每刻先同步再检查关窗，失效后不能再执行排队的整理或发送背包内容。
+            if (!stillValid(serverPlayer)) {
+                return;
+            }
             // 补做被节流挡掉的搜索 / 整理（各只留最新一条，见 serverSearch / serverSort）
             long now = maid.level().getGameTime();
             if (pendingSearch != null && now - lastSearchTick >= SEARCH_COOLDOWN_TICKS) {
@@ -680,12 +685,9 @@ public class MaidSophTabContainer extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        if (maid == null || !maid.isAlive()) {
-            return false;
-        }
-        // 女仆被传送去别的维度时，坐标可能还"很近"，必须比对维度，否则界面会一直开着
-        return Events.isMaidOwner(maid, player) && player.level() == maid.level()
-                && player.distanceToSqr(maid) < 64.0;
+        return player instanceof ServerPlayer serverPlayer
+                ? MaidBackpackAccess.check(serverPlayer, maid).allowed()
+                : maid != null && maid.isAlive();
     }
 
     /**

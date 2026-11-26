@@ -206,12 +206,8 @@ public final class TlmCompat {
 
     // ---------- 面板 ----------
 
-    /** 打开标签页；缺依赖 / 不是主人时返回 false，调用方不要吞掉原版交互。 */
-    public static boolean openTab(ServerPlayer player, LivingEntity maid) {
-        if (ModMenus.MAID_SOPH_TAB == null || !MaidSophisticated.sophisticatedBackpacksLoaded()
-                || !Events.isMaidOwner(maid, player)) {
-            return false;
-        }
+    /** 由 Events.openMaidPanel 验证通过后打开标签页。 */
+    static void openTab(ServerPlayer player, LivingEntity maid) {
         // 打开前先把她的精妙背包状态推一份给这个玩家，界面上方的 3D 预览立刻就是对的
         MaidBackpackData.of(maid).ifPresent(data -> ModNetwork.syncMaidBackpackTo(player, maid, data));
         NetworkHooks.openScreen(player,
@@ -219,7 +215,6 @@ public final class TlmCompat {
                         new MaidSophTabContainer(windowId, inventory, maid.getId()),
                         Component.translatable("gui." + MaidSophisticated.MOD_ID + ".tab")),
                 buffer -> buffer.writeInt(maid.getId()));
-        return true;
     }
 
     /**
@@ -270,8 +265,7 @@ public final class TlmCompat {
     }
 
     public static void handleOpenNative(ServerPlayer player) {
-        MaidSophTabContainer container = validTab(player);
-        if (container != null && container.getMaid() != null && !container.getMaid().isRemoved()) {
+        if (player.containerMenu instanceof MaidSophTabContainer container) {
             SbCompat.openBackpackGui(player, container.getMaid(), container.selectedSlot());
         }
     }
