@@ -10,7 +10,9 @@
     "BackpackSettingsMenuMixin",
     "StorageSettingsValidityMixin",
     "StorageMenuSyncMixin",
-    "StorageMenuPayloadMixin"
+    "StorageMenuPayloadMixin",
+    "TaczGunAmmoCheckMixin",
+    "TaczGunAmmoScriptMixin"
   ],
   "injectors": {
     "defaultRequire": 0

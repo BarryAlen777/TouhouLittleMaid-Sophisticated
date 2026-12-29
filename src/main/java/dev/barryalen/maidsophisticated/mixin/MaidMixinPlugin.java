@@ -20,6 +20,8 @@ import java.util.Set;
 public final class MaidMixinPlugin implements IMixinConfigPlugin {
     private static final String TLM_MOD_ID = "touhou_little_maid";
     private static final String SB_MOD_ID = "sophisticatedbackpacks";
+    private static final String TACZ_MOD_ID = "tacz";
+    private static final String TACZ_MIXIN_PREFIX = MaidMixinPlugin.class.getPackageName() + ".Tacz";
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -28,7 +30,7 @@ public final class MaidMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public String getRefMapperConfig() {
-        // 我们只注车万女仆自己的方法（模组方法不参与混淆重映射），不需要 refmap
+        // 目标均为模组方法，不需要 refmap
         return null;
     }
 
@@ -38,11 +40,10 @@ public final class MaidMixinPlugin implements IMixinConfigPlugin {
         if (mods == null) {
             return false;
         }
-        // 女仆和精妙背包都得在场：这个补丁唯一的活就是把精妙背包并进女仆的物品栏，
-        // 缺任何一个它都是纯死代码（还得白挨一次注入），整条跳过最干净。
-        // 用 LoadingModList（类加载期就能用的那份模组清单），不能用 ModList.get()。
+        // 只有弹药补丁额外依赖 TaCZ，没装时不影响背包和访问距离校验。
         return mods.getModFileById(TLM_MOD_ID) != null
-                && mods.getModFileById(SB_MOD_ID) != null;
+                && mods.getModFileById(SB_MOD_ID) != null
+                && (!mixinClassName.startsWith(TACZ_MIXIN_PREFIX) || mods.getModFileById(TACZ_MOD_ID) != null);
     }
 
     @Override

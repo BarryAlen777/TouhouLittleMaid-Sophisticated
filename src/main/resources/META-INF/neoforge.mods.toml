@@ -13,6 +13,7 @@ description='''让车万女仆可以装备精妙背包：最多 3 个专属背�
 女仆面板内直接查看/搜索/整理背包内容，还能在面板里直接换工作模式。
 背包里的东西她当自己的用：自己吃、喂你吃、喝药水、拿工具武器，
 其他按"女仆物品栏"找东西的附属模组（比如用法术卷轴的那些）也能直接用。
+装有 TaCZ 时，女仆也能用精妙背包里的散装子弹和弹药盒补充弹药。
 需配合 1.21.1 的 Touhou Little Maid 与 Sophisticated Backpacks 使用（两个依赖缺席时安全跳过）。'''
 [[mixins]]
 config="maid_sophisticated.mixins.json"
